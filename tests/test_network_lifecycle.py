@@ -230,6 +230,27 @@ class TestNetworkLifecycle(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await asset_mgr.ensure_logo(room))
             self.assertEqual(mock_session.get.call_count, 2)
 
+    async def test_asset_manager_uses_fetcher_browser_headers(self):
+        """Test AssetManager delegates headers to HttpFetcher instead of forcing bare Mozilla/5.0."""
+        asset_mgr = AssetManager(base_dir=self.temp_dir)
+        mock_session = MagicMock(spec=aiohttp.ClientSession)
+        mock_session.closed = False
+
+        mock_response = AsyncMock()
+        mock_response.status = 200
+        mock_response.read = AsyncMock(return_value=b"PNG")
+        mock_ctx = AsyncMock()
+        mock_ctx.__aenter__.return_value = mock_response
+        mock_ctx.__aexit__.return_value = None
+        mock_session.get.return_value = mock_ctx
+
+        asset_mgr.session = mock_session
+        await asset_mgr.ensure_logo("GGPoker")
+
+        sent_headers = mock_session.get.call_args.kwargs["headers"]
+        self.assertNotEqual(sent_headers["User-Agent"], "Mozilla/5.0")
+        self.assertGreater(len(sent_headers["User-Agent"]), 20)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -128,14 +128,12 @@ class AssetManager:
             if hasattr(self._fetcher, "fetch_bytes_checked"):
                 content, is_permanent = await self._fetcher.fetch_bytes_checked(
                     dl_url,
-                    headers={"User-Agent": "Mozilla/5.0"},
                     timeout=5.0,
                     max_retries=1,
                 )
             else:
                 content = await self._fetcher.fetch_bytes(
                     dl_url,
-                    headers={"User-Agent": "Mozilla/5.0"},
                     timeout=5.0,
                     max_retries=1,
                 )
