@@ -65,11 +65,11 @@ class DiscordBroadcaster:
                 tournaments=event.tournaments,
                 component_builder=self.component_builder,
                 i18n=self.i18n,
+                banner=self.i18n("freerolls_next_24h"),
             )
             _, attach = await paginator.get_current_payload()
             if await self.send_message(
                 channel_obj,
-                content=self.i18n("freerolls_next_24h"),
                 view=paginator,
                 file=attach,
             ):

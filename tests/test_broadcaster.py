@@ -67,6 +67,46 @@ class TestDiscordBroadcaster(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(broadcasted), 1)
         self.assertEqual(broadcasted[0].tournaments, [tourney])
 
+    async def test_broadcaster_daily_summary_paginator_omits_content_field(self):
+        """Test daily summary paginator embeds banner in LayoutView without passing 'content'."""
+        from discord.ui import TextDisplay
+        from pokerparser.bot.ui.components import TournamentComponentBuilder
+        from pokerparser.bot.ui.views import FreerollPaginatorView
+
+        bus = EventBus()
+        broadcasted = []
+
+        async def capture(ev: TournamentsBroadcastedEvent):
+            broadcasted.append(ev)
+
+        bus.subscribe(TournamentsBroadcastedEvent, capture)
+
+        mock_bot = MagicMock()
+        mock_channel = MagicMock()
+        mock_channel.send = AsyncMock()
+        mock_bot.get_channel = MagicMock(return_value=mock_channel)
+
+        builder = TournamentComponentBuilder()
+        builder.build_tournament_container = AsyncMock(return_value=(discord.ui.Container(), None))
+
+        DiscordBroadcaster(
+            bot=mock_bot,
+            settings=Settings(channel_id=123, dry_run=False),
+            component_builder=builder,
+            event_bus=bus,
+        )
+
+        t1 = Tournament.from_raw("Event 1", "PokerStars", date(2026, 8, 28), time(18, 0), False, "$100")
+        t2 = Tournament.from_raw("Event 2", "GGPoker", date(2026, 8, 28), time(20, 0), False, "$200")
+        await bus.publish(NewTournamentsDiscoveredEvent(tournaments=[t1, t2], is_daily_summary=True))
+
+        mock_channel.send.assert_called_once()
+        send_kwargs = mock_channel.send.call_args.kwargs
+        self.assertNotIn("content", send_kwargs)
+        self.assertIsInstance(send_kwargs["view"], FreerollPaginatorView)
+        self.assertIsInstance(send_kwargs["view"].children[0], TextDisplay)
+        self.assertEqual(len(broadcasted), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

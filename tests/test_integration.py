@@ -155,9 +155,10 @@ class TestIntegrationPipeline(unittest.IsolatedAsyncioTestCase):
             event = NewTournamentsDiscoveredEvent(tournaments=unnotified, is_daily_summary=True)
             await container.event_bus.publish(event)
 
-            # 4. Verify broadcaster sent interactive message with FreerollPaginatorView
+            # 4. Verify broadcaster sent interactive message with FreerollPaginatorView and no content field
             mock_channel.send.assert_called_once()
             call_kwargs = mock_channel.send.call_args[1]
+            self.assertNotIn("content", call_kwargs)
             self.assertIn("view", call_kwargs)
             self.assertIsInstance(call_kwargs["view"], FreerollPaginatorView)
 

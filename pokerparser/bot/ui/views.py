@@ -19,6 +19,7 @@ class FreerollPaginatorView(LayoutView):
         author_id: Optional[int] = None,
         i18n: Optional[I18nService] = None,
         timeout: float = 300.0,
+        banner: Optional[str] = None,
     ):
         super().__init__(timeout=timeout)
         self.all_tournaments = list(tournaments)
@@ -26,6 +27,7 @@ class FreerollPaginatorView(LayoutView):
         self.component_builder = component_builder
         self.i18n = i18n or getattr(component_builder, "i18n", default_i18n)
         self.author_id = author_id
+        self.banner = banner
         self.current_page = 0
         self.selected_room = "all"
         self._room_counts: Dict[str, int] = Counter(tourney.room.name for tourney in self.all_tournaments)
@@ -54,8 +56,11 @@ class FreerollPaginatorView(LayoutView):
         return self.filtered_tournaments[self.current_page]
 
     async def get_current_payload(self):
-        """Reconstructs the Components V2 tree (Select menu, Container, and Buttons)."""
+        """Reconstructs the Components V2 tree (optional Banner, Select menu, Container, and Buttons)."""
         self.clear_items()
+
+        if self.banner:
+            self.add_item(TextDisplay(self.banner))
 
         # 1. Top ActionRow: Poker Room Dropdown
         room_row = ActionRow()

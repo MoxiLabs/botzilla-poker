@@ -180,6 +180,29 @@ class TestComponentsV2(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(paginator.current_tournament, t2)
         next_interaction.response.edit_message.assert_called_once()
 
+    async def test_paginator_with_banner_renders_text_display(self):
+        """Test FreerollPaginatorView embeds banner as TextDisplay for Components V2 compliance."""
+        from discord.ui import TextDisplay
+
+        t1 = self._sample_tournament(name="T1", room="PokerStars")
+        t2 = self._sample_tournament(name="T2", room="GGPoker")
+        paginator = FreerollPaginatorView(
+            tournaments=[t1, t2],
+            component_builder=self.builder,
+            banner="**Freerolls next 24h:**",
+        )
+
+        view, _ = await paginator.get_current_payload()
+        self.assertEqual(len(view.children), 4)
+        self.assertIsInstance(view.children[0], TextDisplay)
+        self.assertEqual(view.children[0].content, "**Freerolls next 24h:**")
+
+        mock_interaction = MagicMock()
+        mock_interaction.response.edit_message = AsyncMock()
+        await paginator._on_next(mock_interaction)
+        self.assertIsInstance(paginator.children[0], TextDisplay)
+        self.assertEqual(paginator.children[0].content, "**Freerolls next 24h:**")
+
     async def test_asset_manager_squarifies_rectangular_logo(self):
         """Test that rectangular logos are automatically padded to 1:1 square canvas to prevent Discord cropping."""
         import io
