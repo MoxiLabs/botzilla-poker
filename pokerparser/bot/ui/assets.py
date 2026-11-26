@@ -1,20 +1,30 @@
+"""Asset cache and logo retrieval manager for Botzilla UI."""
+
 import asyncio
 import os
-from typing import Optional, Union, Set
+import time
+from typing import Dict, Optional, Set, Tuple, Union
 import aiohttp
 
 from ...domain.poker_room import PokerRoom
+from ...scrapers.network.http_client import HttpFetcher
 from ...utils.logger import log
+from .image_processor import squarify_image_bytes, squarify_image_file
 
 
 class AssetManager:
-    """Manages poker room logos, local caching, and rate-limited async downloading."""
+    """Manages poker room logo caching on disk/memory and delegates downloads and image normalization."""
+
+    CDN_BASE_URL = "https://freerollpass.com/storage/app/media/logo"
+    TRANSIENT_FAILURE_TTL_SECONDS = 300.0
+    MAX_BYTES_CACHE_SIZE = 64
 
     def __init__(
         self,
         base_dir: Optional[str] = None,
         session: Optional[aiohttp.ClientSession] = None,
         max_concurrency: int = 5,
+        fetcher: Optional[HttpFetcher] = None,
     ):
         if base_dir:
             self.logos_dir = base_dir
@@ -23,142 +33,160 @@ class AssetManager:
                 os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
             )
             self.logos_dir = os.path.join(project_root, "assets", "logos")
-        self._session = session
+
+        self._fetcher = fetcher or HttpFetcher(
+            session=session,
+            max_concurrency=max_concurrency,
+            default_timeout=5.0,
+        )
         self._known_logos: Set[str] = set()
-        self._failed_downloads: Set[str] = set()
-        self._semaphore = asyncio.Semaphore(max_concurrency)
+        self._squarified_logos: Set[str] = set()
+        # filename -> None (permanent 4xx) or monotonic expiry timestamp (transient error)
+        self._failed_downloads: Dict[str, Optional[float]] = {}
+        self._room_locks: Dict[str, asyncio.Lock] = {}
+        self._logo_bytes_cache: Dict[str, bytes] = {}
         self._scan_existing_logos()
 
-    def _scan_existing_logos(self):
-        """Pre-populate in-memory cache of existing logo files and ensure they are 1:1 squarified."""
+    def _get_lock(self, filename: str) -> asyncio.Lock:
+        """Return or create a per-logo asyncio.Lock to coalesce concurrent access."""
+        lock = self._room_locks.get(filename)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._room_locks[filename] = lock
+        return lock
+
+    def _cache_bytes(self, filename: str, data: bytes) -> None:
+        """Cache logo bytes in memory with a bounded capacity."""
+        if len(self._logo_bytes_cache) >= self.MAX_BYTES_CACHE_SIZE and filename not in self._logo_bytes_cache:
+            oldest_key = next(iter(self._logo_bytes_cache))
+            self._logo_bytes_cache.pop(oldest_key, None)
+        self._logo_bytes_cache[filename] = data
+
+    def _is_failed_cached(self, filename: str) -> bool:
+        """Check whether a previous download failure is still active."""
+        if filename not in self._failed_downloads:
+            return False
+        expiry = self._failed_downloads[filename]
+        if expiry is None:
+            return True
+        if time.monotonic() < expiry:
+            return True
+        self._failed_downloads.pop(filename, None)
+        return False
+
+    def _scan_existing_logos(self) -> None:
+        """Pre-populate in-memory index of existing logo files without blocking on image I/O."""
         if os.path.exists(self.logos_dir):
             try:
-                files = os.listdir(self.logos_dir)
-                for f in files:
-                    full_path = os.path.join(self.logos_dir, f)
-                    if os.path.isfile(full_path) and f.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
-                        self.squarify_file(full_path)
-                self._known_logos.update(files)
+                self._known_logos.update(os.listdir(self.logos_dir))
             except Exception as e:
-                log.debug(f"Failed to scan/squarify existing logos: {e}")
+                log.debug(f"Failed to scan existing logos: {e}")
 
     @property
     def session(self) -> Optional[aiohttp.ClientSession]:
         """Get the active aiohttp.ClientSession."""
-        return self._session
+        return self._fetcher.session
 
     @session.setter
-    def session(self, session: Optional[aiohttp.ClientSession]):
+    def session(self, session: Optional[aiohttp.ClientSession]) -> None:
         """Set or replace the aiohttp.ClientSession."""
-        self._session = session
+        self._fetcher.session = session
 
     def get_logo_filename(self, room: Union[PokerRoom, str]) -> str:
-        """Returns normalized filename for a given room or PokerRoom object."""
+        """Return normalized filename for a given room or PokerRoom object."""
         poker_room = room if isinstance(room, PokerRoom) else PokerRoom.from_raw(room)
         return poker_room.logo_filename
 
     def get_logo_path(self, room: Union[PokerRoom, str]) -> str:
-        """Returns full local file path for room logo."""
+        """Return full local file path for room logo."""
         return os.path.join(self.logos_dir, self.get_logo_filename(room))
 
     async def ensure_logo(self, room: Union[PokerRoom, str]) -> Optional[str]:
-        """Checks if logo exists; if not, attempts download from CDN with concurrency limits. Returns path if available."""
+        """Return local logo path, normalizing or downloading it from CDN if necessary."""
         filename = self.get_logo_filename(room)
         path = self.get_logo_path(room)
 
-        if filename in self._known_logos:
-            return path
+        async with self._get_lock(filename):
+            if filename in self._known_logos:
+                if filename not in self._squarified_logos:
+                    await asyncio.to_thread(squarify_image_file, path)
+                    self._squarified_logos.add(filename)
+                return path
 
-        if filename in self._failed_downloads:
+            if self._is_failed_cached(filename):
+                return None
+
+            exists = await asyncio.to_thread(os.path.exists, path)
+            if exists:
+                await asyncio.to_thread(squarify_image_file, path)
+                self._known_logos.add(filename)
+                self._squarified_logos.add(filename)
+                return path
+
+            await asyncio.to_thread(os.makedirs, self.logos_dir, exist_ok=True)
+            dl_url = f"{self.CDN_BASE_URL}/{filename}"
+            if hasattr(self._fetcher, "fetch_bytes_checked"):
+                content, is_permanent = await self._fetcher.fetch_bytes_checked(
+                    dl_url,
+                    headers={"User-Agent": "Mozilla/5.0"},
+                    timeout=5.0,
+                    max_retries=1,
+                )
+            else:
+                content = await self._fetcher.fetch_bytes(
+                    dl_url,
+                    headers={"User-Agent": "Mozilla/5.0"},
+                    timeout=5.0,
+                    max_retries=1,
+                )
+                is_permanent = False
+
+            if content is not None:
+                processed = await asyncio.to_thread(self._save_file, path, content)
+                self._known_logos.add(filename)
+                self._squarified_logos.add(filename)
+                self._cache_bytes(filename, processed)
+                return path
+
+            self._failed_downloads[filename] = (
+                None if is_permanent else time.monotonic() + self.TRANSIENT_FAILURE_TTL_SECONDS
+            )
             return None
 
-        exists = await asyncio.to_thread(os.path.exists, path)
-        if exists:
-            await asyncio.to_thread(self.squarify_file, path)
-            self._known_logos.add(filename)
-            return path
+    async def ensure_logo_bytes(self, room: Union[PokerRoom, str]) -> Optional[Tuple[str, bytes]]:
+        """Return (filename, bytes) from in-memory cache or load/download off the event loop."""
+        filename = self.get_logo_filename(room)
+        cached = self._logo_bytes_cache.get(filename)
+        if cached is not None:
+            return filename, cached
 
-        await asyncio.to_thread(os.makedirs, self.logos_dir, exist_ok=True)
-        dl_url = f"https://freerollpass.com/storage/app/media/logo/{filename}"
+        path = await self.ensure_logo(room)
+        if not path:
+            return None
 
-        async with self._semaphore:
-            try:
-                headers = {"User-Agent": "Mozilla/5.0"}
-                timeout = aiohttp.ClientTimeout(total=5)
+        cached = self._logo_bytes_cache.get(filename)
+        if cached is not None:
+            return filename, cached
 
-                if self._session and not self._session.closed:
-                    async with self._session.get(dl_url, headers=headers, timeout=timeout) as resp:
-                        if resp.status == 200:
-                            content = await resp.read()
-                            await asyncio.to_thread(self._save_file, path, content)
-                            self._known_logos.add(filename)
-                            return path
-                        else:
-                            self._failed_downloads.add(filename)
-                else:
-                    async with aiohttp.ClientSession() as session:
-                        async with session.get(dl_url, headers=headers, timeout=timeout) as resp:
-                            if resp.status == 200:
-                                content = await resp.read()
-                                await asyncio.to_thread(self._save_file, path, content)
-                                self._known_logos.add(filename)
-                                return path
-                            else:
-                                self._failed_downloads.add(filename)
-            except Exception as ex:
-                self._failed_downloads.add(filename)
-                log.debug(f"Failed to download logo for {room}: {ex}")
-
-        return None
-
-    @classmethod
-    def squarify_file(cls, path: str):
-        """Ensures a local image file on disk is padded to 1:1 square with transparent background."""
-        try:
-            from PIL import Image
-            with Image.open(path) as img:
-                w, h = img.size
-                if w == h:
-                    return
-            with open(path, "rb") as f:
-                content = f.read()
-            processed = cls._squarify_image_bytes(content)
-            with open(path, "wb") as f:
-                f.write(processed)
-        except Exception as e:
-            log.debug(f"Failed to squarify existing logo file {path}: {e}")
-
-    @classmethod
-    def _save_file(cls, path: str, content: bytes):
-        """Thread-safe synchronous file writer with automatic 1:1 square canvas padding."""
-        processed = cls._squarify_image_bytes(content)
-        with open(path, "wb") as f:
-            f.write(processed)
+        data = await asyncio.to_thread(self._read_file, path)
+        if data is None:
+            return None
+        self._cache_bytes(filename, data)
+        return filename, data
 
     @staticmethod
-    def _squarify_image_bytes(content: bytes, padding_ratio: float = 0.05) -> bytes:
-        """Pads rectangular images to 1:1 square canvas with transparent background so Discord thumbnail does not crop."""
+    def _read_file(path: str) -> Optional[bytes]:
+        """Read logo bytes from disk."""
         try:
-            from PIL import Image
-            import io
+            with open(path, "rb") as f:
+                return f.read()
+        except OSError:
+            return None
 
-            with Image.open(io.BytesIO(content)) as img:
-                img = img.convert("RGBA")
-                w, h = img.size
-                if w == h and padding_ratio == 0:
-                    return content
-
-                max_side = max(w, h)
-                canvas_size = int(max_side * (1.0 + 2 * padding_ratio))
-                square_img = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-
-                offset_x = (canvas_size - w) // 2
-                offset_y = (canvas_size - h) // 2
-                square_img.paste(img, (offset_x, offset_y), img)
-
-                out = io.BytesIO()
-                square_img.save(out, format="PNG")
-                return out.getvalue()
-        except Exception as e:
-            log.debug(f"Could not squarify image: {e}")
-            return content
+    @staticmethod
+    def _save_file(path: str, content: bytes) -> bytes:
+        """Save logo bytes to disk after normalizing to a 1:1 square canvas."""
+        processed = squarify_image_bytes(content)
+        with open(path, "wb") as f:
+            f.write(processed)
+        return processed

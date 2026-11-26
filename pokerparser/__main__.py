@@ -1,6 +1,6 @@
 """Main entry point for running the pokerparser module (python -m pokerparser)."""
 
-from .bot.client import run_bot
+from .bootstrap import run_bot
 
 
 def main():

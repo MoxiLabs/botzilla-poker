@@ -79,6 +79,36 @@ class TestAppContainer(unittest.TestCase):
         self.assertIs(container.bot.event_bus, mock_bus)
         self.assertEqual(container.bot.i18n.locale, "hu")
 
+    def test_middleware_channel_restriction_and_app_error_resolution(self):
+        """Test extracted bot middleware helpers for channel checks and slash command errors."""
+        import discord
+        from discord.ext import commands
+        from pokerparser.bot.middleware import is_channel_allowed, resolve_app_command_error
+
+        restricted_settings = Settings(allowed_channel_ids=[111])
+        i18n = I18nService(locale="en")
+
+        ctx_allowed = MagicMock(spec=commands.Context)
+        ctx_allowed.command = MagicMock(cog_name="PokerCommands")
+        ctx_allowed.command.name = "day"
+        ctx_allowed.author = MagicMock(guild_permissions=MagicMock(administrator=False))
+        ctx_allowed.channel = MagicMock(id=111)
+        self.assertTrue(is_channel_allowed(restricted_settings, ctx_allowed))
+
+        ctx_blocked = MagicMock(spec=commands.Context)
+        ctx_blocked.command = MagicMock(cog_name="PokerCommands")
+        ctx_blocked.command.name = "day"
+        ctx_blocked.author = MagicMock(guild_permissions=MagicMock(administrator=False))
+        ctx_blocked.channel = MagicMock(id=999)
+        self.assertFalse(is_channel_allowed(restricted_settings, ctx_blocked))
+
+        cooldown_msg = resolve_app_command_error(
+            i18n,
+            "day",
+            discord.app_commands.CommandOnCooldown(discord.app_commands.Cooldown(1, 5), 2.5),
+        )
+        self.assertIn("2.5", cooldown_msg)
+
     def test_settings_env_overrides(self):
         """Test DB_FILE, LOG_FILE, and LOG_LEVEL environment variable overrides."""
         from pokerparser.config.settings import get_settings
@@ -95,6 +125,42 @@ class TestAppContainer(unittest.TestCase):
             self.assertEqual(st.db_file, "/custom/path/custom.db")
             self.assertEqual(st.logging.file, "/custom/path/custom.log")
             self.assertEqual(st.logging.level, "DEBUG")
+
+    def test_container_applies_logging_level(self):
+        """Test AppContainer propagates settings.logging.level to Botzilla and discord loggers."""
+        import logging
+        from pokerparser.config.settings import LoggingSettings
+
+        botzilla_logger = logging.getLogger("Botzilla")
+        discord_logger = logging.getLogger("discord")
+        orig_bot_level = botzilla_logger.level
+        orig_discord_level = discord_logger.level
+        orig_bot_handlers = list(botzilla_logger.handlers)
+        orig_discord_handlers = list(discord_logger.handlers)
+        try:
+            custom_settings = Settings(
+                discord_token="test_token",
+                dry_run=True,
+                db_file=self.db_path,
+                logging=LoggingSettings(
+                    level="DEBUG",
+                    file=os.path.join(self.temp_dir, "test.log"),
+                ),
+            )
+            AppContainer(settings=custom_settings, setup_loggers=True)
+            self.assertEqual(botzilla_logger.level, logging.DEBUG)
+            self.assertEqual(discord_logger.level, logging.DEBUG)
+        finally:
+            botzilla_logger.setLevel(orig_bot_level)
+            discord_logger.setLevel(orig_discord_level)
+            for logger, orig_handlers in (
+                (botzilla_logger, orig_bot_handlers),
+                (discord_logger, orig_discord_handlers),
+            ):
+                for h in list(logger.handlers):
+                    if h not in orig_handlers:
+                        logger.removeHandler(h)
+                        h.close()
 
 
 if __name__ == "__main__":

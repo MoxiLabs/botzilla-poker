@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, date
 from typing import Dict, List, Set, Tuple, Optional
 
 from ..domain.models import Tournament
+from ..events.events import TournamentsBroadcastedEvent
 from ..storage.repository import EventRepository
 from ..config.settings import AlertThresholds
 
@@ -28,6 +29,11 @@ class AlertService:
     async def mark_events_sent(self, events: List[Tournament]):
         """Persist a batch of events as sent in the database in a single transaction."""
         await self.repository.add_sent_events(events)
+
+    async def on_tournaments_broadcasted(self, event: TournamentsBroadcastedEvent) -> None:
+        """Event handler: persist broadcasted tournaments to the database."""
+        if event.tournaments:
+            await self.mark_events_sent(event.tournaments)
 
     async def has_sent_today(self, target_date: date) -> bool:
         """Check if any daily summary has been sent today."""

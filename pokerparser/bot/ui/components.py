@@ -1,5 +1,6 @@
 """Discord Components V2 layout and container builders for Botzilla."""
 
+import io
 import os
 from typing import Tuple, Optional
 import discord
@@ -55,15 +56,22 @@ class TournamentComponentBuilder:
         container = Container(accent_color=accent_color)
 
         # 1. Header Section with Room Logo Thumbnail
-        logo_path = await self.asset_manager.ensure_logo(tournament.room)
         file_attachment = None
-
         header_text = f"### {tournament.name}\n**{tournament.room}**"
 
-        if logo_path and os.path.exists(logo_path):
-            filename = os.path.basename(logo_path)
-            file_attachment = discord.File(logo_path, filename=filename)
-            thumb = Thumbnail(f"attachment://{filename}")
+        if hasattr(self.asset_manager, "ensure_logo_bytes"):
+            logo_data = await self.asset_manager.ensure_logo_bytes(tournament.room)
+            if logo_data is not None:
+                filename, raw_bytes = logo_data
+                file_attachment = discord.File(io.BytesIO(raw_bytes), filename=filename)
+        else:
+            logo_path = await self.asset_manager.ensure_logo(tournament.room)
+            if logo_path and os.path.exists(logo_path):
+                filename = os.path.basename(logo_path)
+                file_attachment = discord.File(logo_path, filename=filename)
+
+        if file_attachment is not None:
+            thumb = Thumbnail(f"attachment://{file_attachment.filename}")
             container.add_item(Section(header_text, accessory=thumb))
         else:
             container.add_item(TextDisplay(header_text))

@@ -31,7 +31,9 @@ venv/
 env/
 ENV/
 
-# Testing & Coverage
+# Testing, Docs & Coverage
+tests/
+README.md
 htmlcov/
 .tox/
 .coverage

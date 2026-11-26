@@ -7,6 +7,7 @@ from .config.settings import Settings, get_settings
 from .config.i18n import I18nService
 from .domain.models import Tournament
 from .events.bus import EventBus
+from .events.events import TournamentsBroadcastedEvent
 from .storage.database import Database
 from .storage.repository import EventRepository
 from .scrapers.base import BaseScraper
@@ -48,15 +49,18 @@ class AppContainer:
 
         # 2. Logging Setup
         if setup_loggers:
+            log_level = self.settings.logging.level
             setup_logger(
                 log_file=self.settings.logging.file,
                 max_bytes=self.settings.logging.max_bytes,
                 backup_count=self.settings.logging.backup_count,
+                level=log_level,
             )
             setup_discord_logging(
                 log_file=self.settings.logging.file,
                 max_bytes=self.settings.logging.max_bytes,
                 backup_count=self.settings.logging.backup_count,
+                level=log_level,
             )
 
         # 3. Localization Service (Config-driven with fallback)
@@ -103,6 +107,10 @@ class AppContainer:
 
         # 8. Event-Driven Messaging Bus
         self.event_bus: EventBus = event_bus or EventBus()
+        self.event_bus.subscribe(
+            TournamentsBroadcastedEvent,
+            self.alert_service.on_tournaments_broadcasted,
+        )
 
         # 9. Discord Bot & Broadcaster Integration
         if bot is not None:
@@ -117,7 +125,7 @@ class AppContainer:
         intents = discord.Intents.default()
         intents.message_content = True
 
-        bot = PokerBot(
+        return PokerBot(
             settings=self.settings,
             i18n=self.i18n,
             database=self.database,
@@ -129,34 +137,3 @@ class AppContainer:
             broadcaster=broadcaster,
             intents=intents,
         )
-
-        # Global channel restriction check
-        @bot.check
-        async def channel_restriction_check(ctx) -> bool:
-            # Administrators and Admin maintenance commands bypass channel restrictions
-            if ctx.command and (ctx.command.cog_name == "AdminCommands" or ctx.command.name in ("sync", "clear_commands")):
-                return True
-            if ctx.author and getattr(getattr(ctx.author, "guild_permissions", None), "administrator", False):
-                return True
-            if not self.settings.allowed_channel_ids:
-                return True
-            return ctx.channel.id in self.settings.allowed_channel_ids
-
-        # Global Slash Command error handler
-        @bot.tree.error
-        async def on_app_command_error(interaction: discord.Interaction, error: discord.app_commands.AppCommandError):
-            if isinstance(error, discord.app_commands.CommandOnCooldown):
-                msg = self.i18n.translate("error_cooldown", retry_after=f"{error.retry_after:.1f}")
-            elif isinstance(error, (discord.app_commands.MissingPermissions, discord.app_commands.CheckFailure)):
-                msg = self.i18n.translate("error_channel_restricted")
-            else:
-                from .utils.logger import log
-                log.error(f"Unhandled slash command error on '{interaction.command}': {error}", exc_info=error)
-                msg = self.i18n.translate("error_generic")
-
-            if not interaction.response.is_done():
-                await interaction.response.send_message(msg, ephemeral=True)
-            else:
-                await interaction.followup.send(msg, ephemeral=True)
-
-        return bot

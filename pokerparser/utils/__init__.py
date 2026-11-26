@@ -5,7 +5,6 @@ from .datetime_utils import (
     get_now_in_tz,
     to_tz_aware,
     get_discord_timestamp,
-    parse_prize_value,
 )
 
 __all__ = [
@@ -16,5 +15,4 @@ __all__ = [
     "get_now_in_tz",
     "to_tz_aware",
     "get_discord_timestamp",
-    "parse_prize_value",
 ]

@@ -8,9 +8,9 @@ services:
     env_file:
       - .env
     environment:
-      - TZ=Europe/Budapest
-      - DB_FILE=/app/data/botzilla.db
-      - LOG_FILE=/app/logs/botzilla.log
+      - TZ=${TZ:-Europe/Budapest}
+      - DB_FILE=${DB_FILE:-/app/data/botzilla.db}
+      - LOG_FILE=${LOG_FILE:-/app/logs/botzilla.log}
     volumes:
       # Persistent SQLite database
       - ./data:/app/data

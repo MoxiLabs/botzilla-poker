@@ -5,6 +5,7 @@ from .events import (
     Event,
     NewTournamentsDiscoveredEvent,
     TournamentAlertTriggeredEvent,
+    TournamentsBroadcastedEvent,
 )
 
 __all__ = [
@@ -12,4 +13,5 @@ __all__ = [
     "Event",
     "NewTournamentsDiscoveredEvent",
     "TournamentAlertTriggeredEvent",
+    "TournamentsBroadcastedEvent",
 ]

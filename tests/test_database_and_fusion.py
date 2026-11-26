@@ -1,26 +1,21 @@
-"""Unit tests for Database batching, Cross-source tournament fusion, and Paginator."""
+"""Unit tests for Database persistence, AlertService thresholds, and tournament fusion."""
 
 import os
 import shutil
 import tempfile
 import unittest
 from datetime import date, time
-from unittest.mock import AsyncMock, MagicMock
-import discord
 
 from pokerparser.domain.models import Tournament
-from pokerparser.domain.poker_room import PokerRoom
-from pokerparser.domain.prize import Prize
 from pokerparser.storage.database import Database
 from pokerparser.storage.repository import EventRepository
 from pokerparser.services.alert_service import AlertService
 from pokerparser.config.settings import AlertThresholds
 from pokerparser.scrapers.manager import merge_tournaments
-from pokerparser.bot.ui.views import FreerollPaginatorView
 
 
 class TestDatabaseAndFusion(unittest.IsolatedAsyncioTestCase):
-    """Test suite verifying database batching, tournament fusion, and paginator logic."""
+    """Test suite verifying database batching, reconnects, alerts, and tournament fusion."""
 
     async def asyncSetUp(self):
         self.temp_dir = tempfile.mkdtemp()
@@ -100,34 +95,6 @@ class TestDatabaseAndFusion(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(gg_event.password, "secret_password_123")
         self.assertIn("freerollpass.com", gg_event.source)
         self.assertIn("freeroll-password.com", gg_event.source)
-
-    async def test_paginator_view_filtering(self):
-        """Test FreerollPaginatorView pagination and room filtering."""
-        t1 = self._sample_tournament(name="PS 1", room="PokerStars", hour=10)
-        t2 = self._sample_tournament(name="PS 2", room="PokerStars", hour=12)
-        t3 = self._sample_tournament(name="GG 1", room="GGPoker", hour=14)
-
-        from pokerparser.bot.ui.components import TournamentComponentBuilder
-        builder = TournamentComponentBuilder()
-
-        paginator = FreerollPaginatorView(
-            tournaments=[t1, t2, t3],
-            component_builder=builder,
-            author_id=12345,
-        )
-
-        self.assertEqual(len(paginator.all_tournaments), 3)
-        self.assertEqual(len(paginator.filtered_tournaments), 3)
-        self.assertEqual(paginator.current_tournament, t1)
-
-        # Simulate next page
-        mock_interaction = MagicMock()
-        mock_interaction.response.edit_message = AsyncMock()
-        await paginator._on_next(mock_interaction)
-        self.assertEqual(paginator.current_page, 1)
-        self.assertEqual(paginator.current_tournament, t2)
-        mock_interaction.response.edit_message.assert_called_once()
-
 
     async def test_timed_alerts_and_cleanup_with_event_hash(self):
         """Test AlertService deduplication using event_hash and in-memory cache cleanup."""
@@ -228,6 +195,37 @@ class TestDatabaseAndFusion(unittest.IsolatedAsyncioTestCase):
         # Query again -> should have 100 remaining
         remaining = await self.repo.get_unnotified_events(tournaments, chunk_size=50)
         self.assertEqual(len(remaining), 100)
+
+    async def test_database_auto_reconnect(self):
+        """Test Database.get_connection automatically reconnects if connection was closed or invalidated."""
+        db_path = os.path.join(self.temp_dir, "reconnect_test.db")
+        db = Database(db_path=db_path)
+        await db.init_db()
+
+        conn1 = await db.get_connection()
+        self.assertIsNotNone(conn1)
+
+        # Forcefully close connection behind the scenes
+        await conn1.close()
+
+        # Next get_connection should detect closed connection and reconnect seamlessly
+        conn2 = await db.get_connection()
+        self.assertIsNotNone(conn2)
+        async with conn2.execute("SELECT 1") as cursor:
+            row = await cursor.fetchone()
+            self.assertEqual(row[0], 1)
+
+        await db.close()
+
+    async def test_database_get_connection_skips_select_1_when_alive(self):
+        """Test Database.get_connection reuses open connection without redundant SELECT 1 queries."""
+        from unittest.mock import patch
+
+        conn1 = await self.db.get_connection()
+        with patch.object(conn1, "execute", wraps=conn1.execute) as spy_exec:
+            conn2 = await self.db.get_connection()
+            self.assertIs(conn1, conn2)
+            spy_exec.assert_not_called()
 
 
 if __name__ == "__main__":

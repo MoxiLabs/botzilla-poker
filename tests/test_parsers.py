@@ -198,6 +198,32 @@ class TestParsers(unittest.TestCase):
         )
 
         self.assertEqual(t_src1.event_hash, t_src2.event_hash)
+        # Cached property identity check on frozen dataclass
+        self.assertIs(t_src1.event_hash, t_src1.event_hash)
+
+    def test_freerollpass_name_containing_password_word(self):
+        """Test FreerollPassParser ignores 'Password' inside tournament name when locating password div."""
+        html = """
+        <ul id="freerollList">
+            <li class="row">
+                <div class="col-4">
+                    <div class="f-size-30-576-40">19:00</div>
+                    <div class="f-size-15-576-20">28.08.2026</div>
+                    <div class="c-yellow">$100</div>
+                </div>
+                <div class="col-8">
+                    <div class="title-room"><a href="/rooms/pokerstars">PokerStars</a></div>
+                    <a href="/freeroll/pw-special"><span class="fl-text-name">Password Hunters Freeroll</span></a>
+                    <div class="pt-1">Password: <strong class="fl-badge">hunt99</strong></div>
+                </div>
+            </li>
+        </ul>
+        """
+        parser = FreerollPassParser(timezone="Europe/Budapest")
+        tournaments = parser.parse(html)
+        self.assertEqual(len(tournaments), 1)
+        self.assertEqual(tournaments[0].name, "Password Hunters Freeroll")
+        self.assertEqual(tournaments[0].password, "hunt99")
 
     def test_value_objects_hashability(self):
         """Test that PokerRoom and Prize are hashable and follow hash/equality invariants."""

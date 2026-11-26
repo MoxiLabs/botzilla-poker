@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from itertools import cycle
+import asyncio
 from typing import TYPE_CHECKING
 import discord
 from discord.ext import commands, tasks
@@ -64,36 +65,45 @@ class PokerTasks(commands.Cog):
         today = now.date()
 
         # 1. Fetch latest tournaments and cleanup old DB entries
-        events = await self.bot.tournament_service.fetch_tournaments()
+        await self.bot.tournament_service.fetch_tournaments()
         await self.bot.alert_service.cleanup(today=today, current_time=now)
 
         # 2. Filter events in the next 24 hours
         next_24h = await self.bot.tournament_service.get_upcoming_tournaments(hours=24)
 
-        # 3. Discover new daily events -> Publish Event
+        publish_tasks = []
+
+        # 3. Discover new daily events -> Queue Event
         unnotified = await self.bot.alert_service.get_unnotified_events(next_24h)
         if unnotified:
             already_sent_today = await self.bot.alert_service.has_sent_today(today)
             is_daily_summary = not already_sent_today
 
-            await self.bot.event_bus.publish(
-                NewTournamentsDiscoveredEvent(
-                    tournaments=unnotified,
-                    is_daily_summary=is_daily_summary,
+            publish_tasks.append(
+                self.bot.event_bus.publish(
+                    NewTournamentsDiscoveredEvent(
+                        tournaments=unnotified,
+                        is_daily_summary=is_daily_summary,
+                    )
                 )
             )
 
-        # 4. Check Timed Alerts -> Publish Events
+        # 4. Check Timed Alerts -> Queue Events concurrently so urgent alerts are not blocked
         due_alerts = self.bot.alert_service.get_due_timed_alerts(next_24h, now=now)
         for event, alert_type, minutes_left in due_alerts:
             self.bot.alert_service.mark_timed_alert_sent(event, alert_type)
-            await self.bot.event_bus.publish(
-                TournamentAlertTriggeredEvent(
-                    tournament=event,
-                    alert_type=alert_type,
-                    minutes_left=minutes_left,
+            publish_tasks.append(
+                self.bot.event_bus.publish(
+                    TournamentAlertTriggeredEvent(
+                        tournament=event,
+                        alert_type=alert_type,
+                        minutes_left=minutes_left,
+                    )
                 )
             )
+
+        if publish_tasks:
+            await asyncio.gather(*publish_tasks)
 
     @watcher.before_loop
     @status_rotator.before_loop

@@ -5,8 +5,15 @@ from .domain import Tournament, Prize, PokerRoom
 from .scrapers import BaseScraper, FreeRollPasswordScraper, FreerollPassScraper, ScraperManager, HttpFetcher
 from .storage import Database, EventRepository
 from .services import TournamentService, AlertService
-from .events import EventBus, Event, NewTournamentsDiscoveredEvent, TournamentAlertTriggeredEvent
-from .bot import PokerBot, create_bot, run_bot
+from .events import (
+    EventBus,
+    Event,
+    NewTournamentsDiscoveredEvent,
+    TournamentAlertTriggeredEvent,
+    TournamentsBroadcastedEvent,
+)
+from .bot import PokerBot
+from .bootstrap import create_bot, run_bot
 from .container import AppContainer
 
 __version__ = "2.0.0"
@@ -32,6 +39,7 @@ __all__ = [
     "Event",
     "NewTournamentsDiscoveredEvent",
     "TournamentAlertTriggeredEvent",
+    "TournamentsBroadcastedEvent",
     "PokerBot",
     "create_bot",
     "run_bot",

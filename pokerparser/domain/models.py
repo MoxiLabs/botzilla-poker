@@ -1,6 +1,6 @@
 """Domain models for poker freeroll tournaments."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, time, datetime
 import hashlib
 import json
@@ -9,6 +9,8 @@ from typing import Optional, Union
 
 from .prize import Prize
 from .poker_room import PokerRoom
+
+_WHITESPACE_RE = re.compile(r"\s+")
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,7 @@ class Tournament:
     password: str = "not required"
     source: str = "unknown"
     url: Optional[str] = None
+    _event_hash: Optional[str] = field(default=None, init=False, repr=False, compare=False)
 
     @classmethod
     def from_raw(
@@ -76,17 +79,21 @@ class Tournament:
 
     @property
     def event_hash(self) -> str:
-        """Generate a unique SHA256 hash for deduplication across all scraper sources."""
-        clean_name = re.sub(r"\s+", " ", self.name.strip().lower())
-        data = {
-            "date": self.date.isoformat(),
-            "time": self.time.isoformat() if self.time else None,
-            "is_all_day": self.is_all_day,
-            "room": self.room.clean_id,
-            "name": clean_name,
-        }
-        data_str = json.dumps(data, sort_keys=True)
-        return hashlib.sha256(data_str.encode("utf-8")).hexdigest()
+        """Compute once and cache SHA256 hash for deduplication across all scraper sources."""
+        if self._event_hash is None:
+            clean_name = _WHITESPACE_RE.sub(" ", self.name.strip().lower())
+            room_id = self.room.clean_id if isinstance(self.room, PokerRoom) else PokerRoom.from_raw(self.room).clean_id
+            data = {
+                "date": self.date.isoformat(),
+                "time": self.time.isoformat() if self.time else None,
+                "is_all_day": self.is_all_day,
+                "room": room_id,
+                "name": clean_name,
+            }
+            data_str = json.dumps(data, sort_keys=True)
+            digest = hashlib.sha256(data_str.encode("utf-8")).hexdigest()
+            object.__setattr__(self, "_event_hash", digest)
+        return self._event_hash
 
     @property
     def has_password(self) -> bool:

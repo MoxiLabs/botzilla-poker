@@ -1,7 +1,7 @@
 """Pure HTML parser for freerollpass.com."""
 
 import re
-from datetime import datetime
+from datetime import datetime, timezone as dt_timezone
 from typing import List
 from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
@@ -16,12 +16,15 @@ from ...utils.logger import log
 class FreerollPassParser(BaseHtmlParser):
     """Parses freeroll tournaments from freerollpass.com HTML."""
 
+    _PASSWORD_RE = re.compile(r"Password\s*:\s*([^\s\n\r]+)", re.IGNORECASE)
+
     def __init__(
         self,
         base_url: str = "https://freerollpass.com/",
         timezone: str = "Europe/Budapest",
     ):
         super().__init__(base_url=base_url, timezone=timezone)
+        self._target_tz = ZoneInfo(self.timezone)
 
     @property
     def source_name(self) -> str:
@@ -72,8 +75,9 @@ class FreerollPassParser(BaseHtmlParser):
 
                 room_text = "Unknown"
                 title_room = info_col.find("div", class_="title-room")
-                if title_room and title_room.find("a"):
-                    room_text = title_room.find("a").text.strip()
+                title_link = title_room.find("a") if title_room else None
+                if title_link:
+                    room_text = title_link.text.strip()
 
                 name_text = "Unknown"
                 name_span = info_col.find("span", class_="fl-text-name")
@@ -87,13 +91,20 @@ class FreerollPassParser(BaseHtmlParser):
                     if parent_a and parent_a.get("href"):
                         href = parent_a.get("href")
                         event_url = href if not href.startswith("/") else self.base_url.rstrip("/") + href
-                    elif title_room and title_room.find("a") and title_room.find("a").get("href"):
-                        href = title_room.find("a").get("href")
+                    elif title_link and title_link.get("href"):
+                        href = title_link.get("href")
                         event_url = href if not href.startswith("/") else self.base_url.rstrip("/") + href
 
                 # Extract password robustly across all freerollpass.com variations
                 password = "not required"
-                password_div = info_col.find(lambda tag: tag.name == "div" and "Password" in tag.text)
+                password_div = None
+                for text_node in info_col.find_all(string=lambda s: isinstance(s, str) and "Password" in s):
+                    if name_span and text_node.find_parent("span", class_="fl-text-name"):
+                        continue
+                    parent_div = text_node.find_parent("div")
+                    if parent_div and parent_div is not title_room:
+                        password_div = parent_div
+                        break
                 if password_div:
                     full_text = password_div.text.strip()
                     if "will be available at" in full_text:
@@ -112,7 +123,7 @@ class FreerollPassParser(BaseHtmlParser):
                             password = pw_candidates[-1]
                         else:
                             # Fallback regex parsing
-                            match = re.search(r"Password\s*:\s*([^\s\n\r]+)", full_text, re.IGNORECASE)
+                            match = self._PASSWORD_RE.search(full_text)
                             if match:
                                 password = match.group(1).strip()
                             else:
@@ -128,11 +139,8 @@ class FreerollPassParser(BaseHtmlParser):
                     except ValueError:
                         continue
 
-                source_tz = ZoneInfo("UTC")
-                dt_aware = dt_naive.replace(tzinfo=source_tz)
-
-                target_tz = ZoneInfo(self.timezone)
-                dt_target = dt_aware.astimezone(target_tz)
+                dt_aware = dt_naive.replace(tzinfo=dt_timezone.utc)
+                dt_target = dt_aware.astimezone(self._target_tz)
 
                 tournaments.append(
                     Tournament(

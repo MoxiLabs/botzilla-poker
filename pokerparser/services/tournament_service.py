@@ -1,5 +1,6 @@
 """Tournament service managing freeroll data aggregation and filtering."""
 
+import asyncio
 from datetime import datetime, timedelta
 from typing import List, Optional
 import aiohttp
@@ -17,6 +18,7 @@ class TournamentService:
         self.cache_ttl_seconds = cache_ttl_seconds
         self._cached_tournaments: List[Tournament] = []
         self._last_fetched: Optional[datetime] = None
+        self._fetch_lock = asyncio.Lock()
 
     def set_session(self, session: Optional[aiohttp.ClientSession]):
         """Propagate shared aiohttp ClientSession to the underlying scraper manager."""
@@ -35,8 +37,8 @@ class TournamentService:
         elapsed = (datetime.now() - self._last_fetched).total_seconds()
         return elapsed >= self.cache_ttl_seconds
 
-    async def fetch_tournaments(self) -> List[Tournament]:
-        """Fetch latest tournaments from all scrapers and update cache."""
+    async def _fetch_tournaments_unlocked(self) -> List[Tournament]:
+        """Fetch latest tournaments without acquiring the lock (caller must hold _fetch_lock)."""
         log.info("Fetching freerolls from all scraper sources...")
         tournaments = await self.scraper_manager.fetch_all()
         self._cached_tournaments = tournaments
@@ -44,11 +46,20 @@ class TournamentService:
         log.info(f"Successfully fetched and cached {len(tournaments)} tournaments.")
         return tournaments
 
+    async def fetch_tournaments(self) -> List[Tournament]:
+        """Fetch latest tournaments from all scrapers and update cache (single-flight)."""
+        async with self._fetch_lock:
+            return await self._fetch_tournaments_unlocked()
+
     async def get_all_tournaments(self, force_refresh: bool = False) -> List[Tournament]:
-        """Get all tournaments, fetching if cache is expired or if refresh is requested."""
-        if force_refresh or self.is_cache_expired:
-            return await self.fetch_tournaments()
-        return self._cached_tournaments
+        """Get all tournaments, coalescing concurrent refreshes when cache is expired."""
+        if not force_refresh and not self.is_cache_expired:
+            return self._cached_tournaments
+
+        async with self._fetch_lock:
+            if not force_refresh and not self.is_cache_expired:
+                return self._cached_tournaments
+            return await self._fetch_tournaments_unlocked()
 
     def filter_tournaments(
         self,

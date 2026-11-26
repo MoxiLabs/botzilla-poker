@@ -1,6 +1,7 @@
 """Interactive Discord UI views and components for Discord Components V2."""
 
-from typing import List, Optional, Sequence
+from collections import Counter
+from typing import Dict, List, Optional, Sequence
 import discord
 from discord.ui import LayoutView, Container, ActionRow, Button, Select, TextDisplay
 
@@ -27,6 +28,8 @@ class FreerollPaginatorView(LayoutView):
         self.author_id = author_id
         self.current_page = 0
         self.selected_room = "all"
+        self._room_counts: Dict[str, int] = Counter(tourney.room.name for tourney in self.all_tournaments)
+        self._distinct_rooms: List[str] = sorted(self._room_counts.keys())[:24]
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         """Allow password copying by anyone, but restrict pagination to the command author if author_id is set."""
@@ -56,7 +59,6 @@ class FreerollPaginatorView(LayoutView):
 
         # 1. Top ActionRow: Poker Room Dropdown
         room_row = ActionRow()
-        distinct_rooms = sorted({tourney.room.name for tourney in self.all_tournaments})
         options = [
             discord.SelectOption(
                 label=f"All Rooms ({len(self.all_tournaments)})",
@@ -65,11 +67,10 @@ class FreerollPaginatorView(LayoutView):
             )
         ]
 
-        for room in distinct_rooms[:24]:
-            count = sum(1 for tourney in self.all_tournaments if tourney.room.name == room)
+        for room in self._distinct_rooms:
             options.append(
                 discord.SelectOption(
-                    label=f"{room} ({count})",
+                    label=f"{room} ({self._room_counts[room]})",
                     value=room,
                     default=(self.selected_room == room),
                 )

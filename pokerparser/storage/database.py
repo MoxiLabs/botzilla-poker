@@ -19,6 +19,7 @@ class Database:
             os.makedirs(db_dir, exist_ok=True)
 
         conn = await self.get_connection()
+        await conn.execute("PRAGMA journal_mode=WAL")
         await conn.execute(
             """
             CREATE TABLE IF NOT EXISTS sent_events (
@@ -32,21 +33,23 @@ class Database:
         )
         await conn.commit()
 
+    def _is_connection_alive(self) -> bool:
+        """Check whether the cached aiosqlite connection is still open without issuing a query."""
+        if self._connection is None:
+            return False
+        return bool(
+            getattr(self._connection, "_running", True)
+            and getattr(self._connection, "_connection", True) is not None
+        )
+
     async def get_connection(self) -> aiosqlite.Connection:
         """Returns the active persistent SQLite connection with auto-reconnect support."""
-        if self._connection is None:
-            self._connection = await aiosqlite.connect(self.db_path)
-            return self._connection
-
-        # Verify connection liveness and reconnect if closed/invalid
-        try:
-            async with self._connection.execute("SELECT 1"):
-                pass
-        except Exception:
-            try:
-                await self._connection.close()
-            except Exception:
-                pass
+        if not self._is_connection_alive():
+            if self._connection is not None:
+                try:
+                    await self._connection.close()
+                except Exception:
+                    pass
             self._connection = await aiosqlite.connect(self.db_path)
 
         return self._connection

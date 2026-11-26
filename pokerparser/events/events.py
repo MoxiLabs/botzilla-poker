@@ -25,3 +25,9 @@ class TournamentAlertTriggeredEvent(Event):
     tournament: Optional[Tournament] = None
     alert_type: str = "warning"  # "warning" or "urgent"
     minutes_left: int = 0
+
+
+@dataclass
+class TournamentsBroadcastedEvent(Event):
+    """Fired after newly discovered tournaments are successfully dispatched to Discord."""
+    tournaments: List[Tournament] = field(default_factory=list)

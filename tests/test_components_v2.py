@@ -146,6 +146,40 @@ class TestComponentsV2(unittest.IsolatedAsyncioTestCase):
         other_interaction_nav.data = {"custom_id": "nav_next"}
         other_interaction_nav.response.send_message = AsyncMock()
         self.assertFalse(await paginator.interaction_check(other_interaction_nav))
+
+    async def test_paginator_view_filtering(self):
+        """Test FreerollPaginatorView pagination and room filtering."""
+        t1 = self._sample_tournament(name="PS 1", room="PokerStars")
+        t2 = self._sample_tournament(name="PS 2", room="PokerStars")
+        t3 = self._sample_tournament(name="GG 1", room="GGPoker")
+
+        paginator = FreerollPaginatorView(
+            tournaments=[t1, t2, t3],
+            component_builder=self.builder,
+            author_id=12345,
+        )
+
+        self.assertEqual(len(paginator.all_tournaments), 3)
+        self.assertEqual(len(paginator.filtered_tournaments), 3)
+        self.assertEqual(paginator.current_tournament, t1)
+
+        # Simulate room selection filter
+        select_interaction = MagicMock()
+        select_interaction.data = {"values": ["PokerStars"]}
+        select_interaction.response.edit_message = AsyncMock()
+        await paginator._on_select_room(select_interaction)
+        self.assertEqual(len(paginator.filtered_tournaments), 2)
+        self.assertEqual(paginator.current_page, 0)
+        self.assertEqual(paginator.current_tournament, t1)
+
+        # Simulate next page within filtered results
+        next_interaction = MagicMock()
+        next_interaction.response.edit_message = AsyncMock()
+        await paginator._on_next(next_interaction)
+        self.assertEqual(paginator.current_page, 1)
+        self.assertEqual(paginator.current_tournament, t2)
+        next_interaction.response.edit_message.assert_called_once()
+
     async def test_asset_manager_squarifies_rectangular_logo(self):
         """Test that rectangular logos are automatically padded to 1:1 square canvas to prevent Discord cropping."""
         import io

@@ -4,7 +4,9 @@ FROM python:3.12-slim
 # Set runtime environment variables
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    TZ=Europe/Budapest
+    TZ=Europe/Budapest \
+    DB_FILE=/app/data/botzilla.db \
+    LOG_FILE=/app/logs/botzilla.log
 
 # Install system dependencies (certificates, timezone data, and gosu for user privilege switching)
 RUN apt-get update && apt-get install -y --no-install-recommends \

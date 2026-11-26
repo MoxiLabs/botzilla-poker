@@ -1,13 +1,11 @@
-"""Discord Bot client initialization and dependency wiring."""
+"""Discord Bot client initialization and lifecycle management."""
 
-import os
-import sys
 from typing import Optional, Union
 import aiohttp
 import discord
 from discord.ext import commands
 
-from ..config.settings import Settings, get_settings
+from ..config.settings import Settings
 from ..config.i18n import I18nService
 from ..storage.database import Database
 from ..storage.repository import EventRepository
@@ -15,6 +13,7 @@ from ..services.tournament_service import TournamentService
 from ..services.alert_service import AlertService
 from .ui.components import TournamentComponentBuilder
 from .broadcaster import DiscordBroadcaster
+from .middleware import register_bot_middleware, resolve_prefix_command_error
 from ..events.bus import EventBus
 from ..utils.logger import log
 
@@ -56,14 +55,15 @@ class PokerBot(commands.Bot):
         self.broadcaster = broadcaster or DiscordBroadcaster(
             bot=self,
             settings=settings,
-            alert_service=alert_service,
             component_builder=self.component_builder,
             event_bus=self.event_bus,
             i18n=self.i18n,
         )
         self.http_session: Optional[aiohttp.ClientSession] = None
 
-    async def setup_hook(self):
+        register_bot_middleware(self)
+
+    async def setup_hook(self) -> None:
         """Called automatically before the bot connects to Discord."""
         # 1. Initialize persistent aiohttp ClientSession
         self.http_session = aiohttp.ClientSession()
@@ -86,16 +86,16 @@ class PokerBot(commands.Bot):
             except Exception as e:
                 log.error(f"Failed to load extension {ext}: {e}")
 
-    async def on_ready(self):
+    async def on_ready(self) -> None:
         """Called when bot successfully logs into Discord."""
         log.info(f"Botzilla online! Logged in as: {self.user} (ID: {self.user.id if self.user else 'unknown'})")
         log.info(f"Connected guilds: {[g.name for g in self.guilds]}")
 
-    async def on_command(self, ctx: commands.Context):
-        """Logs every prefix command invocation."""
+    async def on_command(self, ctx: commands.Context) -> None:
+        """Log every prefix command invocation."""
         log.info(f"Command '{ctx.command}' invoked by {ctx.author} in #{ctx.channel} (Guild: {ctx.guild})")
 
-    async def close(self):
+    async def close(self) -> None:
         """Gracefully close bot connections, persistent database, and the shared aiohttp ClientSession."""
         if self.http_session and not self.http_session.closed:
             await self.http_session.close()
@@ -103,32 +103,11 @@ class PokerBot(commands.Bot):
         await self.database.close()
         await super().close()
 
-    async def on_command_error(self, ctx: commands.Context, error: Exception):
+    async def on_command_error(self, ctx: commands.Context, error: Exception) -> None:
         """Global handler for prefix and hybrid command errors."""
-        # Unwrap CommandInvokeError
-        if isinstance(error, commands.CommandInvokeError):
-            error = error.original
-
-        if isinstance(error, commands.CommandOnCooldown):
-            msg = self.i18n.translate("error_cooldown", retry_after=f"{error.retry_after:.1f}")
+        msg = resolve_prefix_command_error(self.i18n, ctx.command, error)
+        if msg:
             await ctx.send(msg, ephemeral=True)
-            return
-
-        if isinstance(error, (commands.MissingPermissions, commands.NotOwner)):
-            msg = self.i18n.translate("error_no_permission")
-            await ctx.send(msg, ephemeral=True)
-            return
-
-        if isinstance(error, commands.CheckFailure):
-            msg = self.i18n.translate("error_channel_restricted")
-            await ctx.send(msg, ephemeral=True)
-            return
-
-        if isinstance(error, commands.CommandNotFound):
-            return
-
-        log.error(f"Unhandled error in command '{ctx.command}': {error}", exc_info=error)
-        await ctx.send(self.i18n.translate("error_generic"), ephemeral=True)
 
     async def send_message(
         self,
@@ -137,36 +116,8 @@ class PokerBot(commands.Bot):
         file: Optional[discord.File] = None,
         view: Optional[Union[discord.ui.View, discord.ui.LayoutView]] = None,
         **extra_kwargs,
-    ):
+    ) -> bool:
         """Unified message sender forwarded to DiscordBroadcaster."""
-        await self.broadcaster.send_message(
+        return await self.broadcaster.send_message(
             target=target, content=content, file=file, view=view, **extra_kwargs
         )
-
-
-def create_bot(settings: Optional[Settings] = None, **container_overrides) -> PokerBot:
-    """Factory creating a fully wired PokerBot instance via IoC AppContainer."""
-    from ..container import AppContainer
-
-    container = AppContainer(settings=settings, **container_overrides)
-    return container.bot
-
-
-def run_bot(settings: Optional[Settings] = None):
-    """Main execution function to run the bot."""
-    cfg = settings or get_settings()
-
-    if not cfg.discord_token:
-        print("ERROR: DISCORD_TOKEN not found in environment or config.json", file=sys.stderr)
-        sys.exit(1)
-
-    bot = create_bot(cfg)
-    try:
-        log.info("Starting Discord bot...")
-        bot.run(cfg.discord_token)
-    except KeyboardInterrupt:
-        log.info("Bot stopped by user.")
-        sys.exit(0)
-    except Exception as e:
-        log.error(f"Error starting bot: {e}")
-        sys.exit(1)

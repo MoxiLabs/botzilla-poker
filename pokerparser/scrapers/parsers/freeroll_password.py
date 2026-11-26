@@ -16,12 +16,18 @@ from ...utils.logger import log
 class FreeRollPasswordParser(BaseHtmlParser):
     """Parses freeroll tournaments from freeroll-password.com HTML."""
 
+    _BASE_DOMAIN_RE = re.compile(r"(https?://[^/]+)")
+    _TZ_OFFSET_RE = re.compile(r"GMT([+-]\d+)")
+
     def __init__(
         self,
         base_url: str = "https://www.freeroll-password.com/",
         timezone: str = "Europe/Budapest",
     ):
         super().__init__(base_url=base_url, timezone=timezone)
+        self._target_tz = ZoneInfo(self.timezone)
+        base_match = self._BASE_DOMAIN_RE.match(self.base_url)
+        self._base_domain = base_match.group(1) if base_match else "https://www.freeroll-password.com"
 
     @property
     def source_name(self) -> str:
@@ -88,9 +94,7 @@ class FreeRollPasswordParser(BaseHtmlParser):
                 if item_link and item_link.get("href"):
                     event_url = item_link.get("href")
                     if event_url.startswith("/"):
-                        base_match = re.match(r"(https?://[^/]+)", self.base_url)
-                        base_domain = base_match.group(1) if base_match else "https://www.freeroll-password.com"
-                        event_url = base_domain + event_url
+                        event_url = self._base_domain + event_url
 
                 if date_str:
                     event_date = datetime.strptime(date_str, "%B %d, %Y").date()
@@ -100,7 +104,7 @@ class FreeRollPasswordParser(BaseHtmlParser):
                     if time_str:
                         try:
                             # Format: "22:30 GMT+2"
-                            tz_match = re.search(r"GMT([+-]\d+)", time_str)
+                            tz_match = self._TZ_OFFSET_RE.search(time_str)
                             tz_offset = int(tz_match.group(1)) if tz_match else 0
 
                             time_clean = time_str.split()[0]  # HH:MM
@@ -110,8 +114,7 @@ class FreeRollPasswordParser(BaseHtmlParser):
                             source_tz = timezone(timedelta(hours=tz_offset))
                             dt_aware = dt_naive.replace(tzinfo=source_tz)
 
-                            target_tz = ZoneInfo(self.timezone)
-                            dt_target = dt_aware.astimezone(target_tz)
+                            dt_target = dt_aware.astimezone(self._target_tz)
 
                             event_time = dt_target.time()
                             event_date = dt_target.date()
